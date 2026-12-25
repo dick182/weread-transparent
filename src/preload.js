@@ -1,20 +1,6 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { ipcRenderer } = require('electron')
 
-// 暴露给页面主世界（调试用）；preload 自身用下面的本地包装
-contextBridge.exposeInMainWorld('reader', {
-  getStyle: () => ipcRenderer.invoke('wr-get-style'),
-  setStyle: patch => ipcRenderer.invoke('wr-style', patch),
-  getKeys: () => ipcRenderer.invoke('wr-get-keys'),
-  setKey: p => ipcRenderer.invoke('wr-set-key', p),
-  resetKeys: () => ipcRenderer.invoke('wr-reset-keys'),
-  zoom: f => ipcRenderer.send('wr-zoom', f),
-  minimize: () => ipcRenderer.send('wr-minimize'),
-  close: () => ipcRenderer.send('wr-close'),
-  pin: () => ipcRenderer.invoke('wr-pin'),
-  reload: () => ipcRenderer.send('wr-reload')
-})
-
-// preload 隔离世界内部使用的 API（关键：不能用 window.reader）
+// preload 隔离世界内部使用的 API。不再向页面主世界暴露，避免站点脚本直接调用 IPC。
 const api = {
   getStyle: () => ipcRenderer.invoke('wr-get-style'),
   setStyle: patch => ipcRenderer.invoke('wr-style', patch),
@@ -134,7 +120,7 @@ const api = {
     const DRAG_BG_LIGHT = 'linear-gradient(to bottom, rgba(0,0,0,.30), transparent)'
     const DRAG_BG_DARK = 'linear-gradient(to bottom, rgba(255,255,255,.38), transparent)'
     const drag = document.createElement('div')
-    drag.className = 'wr-ui-solid'   // 透明模式下不被抹背景（main.js 的 CSS 会跳过这个子树）
+    drag.className = 'wr-ui-solid'   // 透明模式下不被抹背景（reader.css 会跳过这个子树）
     css(drag, {
       position: 'fixed', top: '0', left: '0', right: '0', height: '24px',
       'z-index': '2147483000', '-webkit-app-region': 'drag',
@@ -162,7 +148,7 @@ const api = {
 
     /* ---- 悬浮控制面板（顶部居中 + 自动隐藏） ---- */
     const panel = document.createElement('div')
-    panel.className = 'wr-ui-solid'   // 透明模式下不被抹背景（main.js 的 CSS 会跳过这个子树）
+    panel.className = 'wr-ui-solid'   // 透明模式下不被抹背景（reader.css 会跳过这个子树）
     css(panel, {
       position: 'fixed', top: '10px', left: '50%', 'transform': 'translateX(-50%)',
       'z-index': '2147483001',
@@ -201,22 +187,45 @@ const api = {
     panel.addEventListener('mouseenter', () => { hovering = true; showPanel() })
     panel.addEventListener('mouseleave', () => { hovering = false; hidePanel() })
 
-    // 触发区：鼠标移动到窗口顶部中间区域，面板浮现
-    document.addEventListener('mousemove', e => {
+    // 顶部热区：无边框窗口贴顶时 clientY 最低约 24，门槛必须高于这个下限
+    const TOP_BAND = 40
+    function inTopBand(y) { return y >= 0 && y < TOP_BAND }
+    function inCenterBand(x) {
       const w = window.innerWidth
-      const inTrigger = e.clientY < 34 && e.clientX > w * 0.3 && e.clientX < w * 0.7
-      if (inTrigger || hovering || pinned) {
-        showPanel()
-      } else if (e.clientY > 60) {
-        hidePanel()
-      }
-      // 顶部拖动条：鼠标靠近顶部即浮现（避开面板中央区域，避免挡按钮）
-      // 无边框窗口贴顶时页面 clientY 最低约 24，门槛必须高于这个下限，否则黑条永远不出现
-      const near = e.clientY < 40 && !(e.clientX > w * 0.3 && e.clientX < w * 0.7 && (pinned || hovering || inTrigger))
-      if (near) syncDragBg()
-      drag.style.setProperty('opacity', near ? '1' : '0', 'important')
-      drag.style.setProperty('pointer-events', near ? 'auto' : 'none', 'important')
-    })
+      return x > w * 0.3 && x < w * 0.7
+    }
+    function setDragVisible(on) {
+      if (on) syncDragBg()
+      drag.style.setProperty('opacity', on ? '1' : '0', 'important')
+      drag.style.setProperty('pointer-events', on ? 'auto' : 'none', 'important')
+    }
+    function hidePanelNow() {
+      clearTimeout(hideTimer)
+      if (pinned || settingsOpen) return
+      hovering = false
+      panel.style.setProperty('opacity', '0', 'important')
+      panel.style.setProperty('pointer-events', 'none', 'important')
+    }
+    function syncTopChrome(x, y) {
+      const top = inTopBand(y)
+      const center = inCenterBand(x)
+      // 中间出菜单，两侧出拖动阴影；菜单自己可拖，所以中间不再铺阴影
+      if (pinned || hovering || settingsOpen || (top && center)) showPanel()
+      else if (!top || y > 60) hidePanel()
+      setDragVisible(top && !center)
+    }
+    function onPointerMove(e) {
+      syncTopChrome(e.clientX, e.clientY)
+    }
+    function onPointerLeaveWindow() {
+      setDragVisible(false)
+      if (!hovering) hidePanelNow()
+    }
+
+    document.addEventListener('mousemove', onPointerMove)
+    document.documentElement.addEventListener('mouseenter', onPointerMove)
+    document.documentElement.addEventListener('mouseleave', onPointerLeaveWindow)
+    window.addEventListener('blur', onPointerLeaveWindow)
 
     function mkBtn(text, title) {
       const b = document.createElement('button')

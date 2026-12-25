@@ -1,6 +1,19 @@
 const { app, BrowserWindow, ipcMain, shell, session, Menu, globalShortcut, Tray } = require('electron')
 const path = require('path')
 const fs = require('fs')
+const {
+  KEY_LABELS,
+  DEFAULT_KEYS,
+  KEY_MODES,
+  matchInput,
+  validateKey,
+  mergeSavedKeys,
+  sameAccel
+} = require('./shared/hotkeys')
+const { isAllowedAppUrl, isSafeExternalUrl } = require('./shared/navigation')
+
+const HOME_URL = 'https://weread.qq.com/'
+const ROOT_DIR = path.join(__dirname, '..')
 
 /* ---------- 数据目录与任务栏标识（便携版关键） ---------- */
 // 默认数据目录固定为 %APPDATA%\weread-transparent，保证升级/换壳后登录态不丢。
@@ -20,21 +33,19 @@ function resolveUserData() {
 try { app.setPath('userData', resolveUserData()) } catch (_) {}
 app.setAppUserModelId('com.mao.wereadtransparent')   // 任务栏图标归组，便携版不会被当成陌生程序
 
+function readRequired(filePath) {
+  return fs.readFileSync(filePath, 'utf8')
+}
+
 // 正文文字是画在 canvas 上的，CSS 无法改色，用运行时补丁按主题画成黑/白
-let TEXT_PATCH = ''
-try { TEXT_PATCH = fs.readFileSync(path.join(__dirname, 'black-text-patch.js'), 'utf8') } catch (_) {}
-
+const TEXT_PATCH = readRequired(path.join(__dirname, 'inject', 'black-text-patch.js'))
 // 主题同步：维护 <html> 上的 --wr-auto-fg（亮/透明=黑，暗=白）
-let THEME_SYNC = ''
-try { THEME_SYNC = fs.readFileSync(path.join(__dirname, 'theme-sync.js'), 'utf8') } catch (_) {}
-
-// 沉浸模式翻页补丁：左右点击区 / 滚轮 / 方向键翻页（必须注入页面主世界）
-let PAGE_TURN = ''
-try { PAGE_TURN = fs.readFileSync(path.join(__dirname, 'page-turn.js'), 'utf8') } catch (_) {}
-
+const THEME_SYNC = readRequired(path.join(__dirname, 'inject', 'theme-sync.js'))
+// 沉浸模式翻页补丁：左右点击区 / 滚轮翻页（必须注入页面主世界）
+const PAGE_TURN = readRequired(path.join(__dirname, 'inject', 'page-turn.js'))
 // 透明模式右上角书签角标的 hover 显隐控制（主世界，幂等）
-let BM_HOVER = ''
-try { BM_HOVER = fs.readFileSync(path.join(__dirname, 'bookmark-hover.js'), 'utf8') } catch (_) {}
+const BM_HOVER = readRequired(path.join(__dirname, 'inject', 'bookmark-hover.js'))
+const CSS_RULES = readRequired(path.join(__dirname, 'styles', 'reader.css'))
 
 let win = null
 let cssKey = null
@@ -54,205 +65,22 @@ if (process.env.WR_FORCE_TRANSPARENT === '1') styleOpts.transparent = true
 if (process.env.WR_FORCE_NOIMAGE === '1') styleOpts.hideMedia = true
 
 /* ---------- 快捷键设置：键位 + 模式（可自定义、持久化） ---------- */
-const KEY_LABELS = { transparent: '透明切换', noImage: '无图切换', boss: '老板键', bookmark: '添加/移除书签' }
-const DEFAULT_KEYS = {
-  transparent: { key: 'F12',   mode: 'app' },
-  noImage:     { key: 'Alt+X', mode: 'app' },
-  boss:        { key: 'Alt+Z', mode: 'global' },
-  bookmark:    { key: 'Alt+B', mode: 'app' }
-}
 let keyConfig = loadKeys()
 let capturing = false          // 正在录制新键位：暂停一切快捷键触发
 const lastFire = {}            // 每个动作的去抖（主进程拦截 + 页面兜底会双触发）
 
 function keyFile() { return path.join(app.getPath('userData'), 'hotkeys.json') }
 function loadKeys() {
-  const out = {}
   let saved = null
   try { saved = JSON.parse(fs.readFileSync(keyFile(), 'utf8')) } catch (_) {}
-  for (const a of Object.keys(DEFAULT_KEYS)) {
-    const c = (saved && saved[a]) || {}
-    out[a] = {
-      key: typeof c.key === 'string' && c.key ? c.key : DEFAULT_KEYS[a].key,
-      mode: ['global', 'app', 'off'].includes(c.mode) ? c.mode : DEFAULT_KEYS[a].mode
-    }
-  }
-  return out
+  return mergeSavedKeys(saved)
 }
 function saveKeys() {
   try { fs.writeFileSync(keyFile(), JSON.stringify(keyConfig, null, 2), 'utf8') } catch (_) {}
 }
-function normalizeKey(k) {
-  if (k == null) return ''
-  let s = String(k).toLowerCase()
-  const map = {
-    ' ': 'space', spacebar: 'space', esc: 'escape',
-    arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right',
-    del: 'delete'
-  }
-  if (s === ' ') s = 'space'
-  return map[s] || s
-}
-function parseAccel(acc) {
-  const parts = String(acc || '').split('+')
-  const key = normalizeKey(parts.pop())
-  const mods = { ctrl: false, alt: false, shift: false, meta: false }
-  for (const p of parts) {
-    const q = p.toLowerCase()
-    if (q === 'ctrl' || q === 'control' || q === 'commandorcontrol') mods.ctrl = true
-    else if (q === 'alt' || q === 'option') mods.alt = true
-    else if (q === 'shift') mods.shift = true
-    else if (q === 'meta' || q === 'super' || q === 'cmd' || q === 'command') mods.meta = true
-  }
-  return { key, mods }
-}
-function matchInput(acc, input) {
-  const p = parseAccel(acc)
-  const m = input.modifiers || []
-  const has = x => m.includes(x)
-  const alt = has('alt') || has('option')
-  const ctrl = has('control') || has('ctrl') || has('command')
-  const shift = has('shift')
-  const meta = has('meta') || has('super') || has('command')
-  if (alt !== p.mods.alt || ctrl !== p.mods.ctrl || shift !== p.mods.shift || meta !== p.mods.meta) return false
-  return normalizeKey(input.key) === p.key
-}
-function validateKey(acc) {
-  const p = parseAccel(acc)
-  if (!p.key) return '键位为空'
-  if (/^(alt\+f4|ctrl\+alt\+delete)$/i.test(acc)) return '该组合被系统占用'
-  const bare = !p.mods.ctrl && !p.mods.alt && !p.mods.shift && !p.mods.meta
-  const special = /^(f[1-9]|f1[0-2]|escape|tab|space|up|down|left|right|pageup|pagedown|home|end|insert|delete)$/.test(p.key)
-  if (bare && !special) return '请带上 Ctrl / Alt / Shift，或改用 F1~F12 等功能键'
-  return null
-}
-function modeLabel(m) { return m === 'global' ? '全局' : m === 'app' ? '应用内' : '关闭' }
 
 // 伪装成普通 Chrome，避免被站点风控特殊对待
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-
-// 门控式样式表：规则挂在 <html> 属性上（__wr_t / __wr_m / __wr_fg），
-// 开关 = 设置/移除属性，秒级生效且绝无残留（不再依赖 removeInsertedCSS）
-/* 透明模式要放行的浮层：应用自己的 UI + 书籍内「热门想法/划线笔记」浮层。
-   这些浮层必须保留自己的不透明底色，否则字直接浮在桌面上，没法读。
-   写成变量是为了下面「抹背景」和「改字色」两条规则共用同一份排除列表。 */
-const KEEP_UI = `:not(.wr-ui-solid):not(.wr-ui-solid *):not([class*="float_panel"]):not([class*="float_panel"] *):not([class*="reviews_panel"]):not([class*="reviews_panel"] *)`
-
-const CSS_RULES = `
-html[__wr_t], html[__wr_t] body { background: transparent !important; }
-/* 抹掉站点背景（保留：应用 UI、热门想法浮层） */
-html[__wr_t] body *${KEEP_UI} {
-  background-color: transparent !important;
-  background-image: none !important;
-  box-shadow: none !important;
-  text-shadow: none !important;
-}
-/* 透明（沉浸）模式：正文以外的界面元素全部隐形——顶部书名栏、右侧工具栏、
-   底部翻页按钮与进度、书签角标、目录浮层，只留正文文字浮在桌面上 */
-html[__wr_t] .readerTopBar,
-html[__wr_t] .readerControls,
-html[__wr_t] .renderTarget_pager,
-html[__wr_t] .readerFooter,
-html[__wr_t] .renderTargetPageInfo_header,
-html[__wr_t] [class*="renderTargetPageInfo_header"],
-html[__wr_t] .readerCatalog,
-html[__wr_t] [class*="readerProgress"],
-html[__wr_t] [class*="float_corner"]:not([class*="bookmark"]) {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transition: opacity .18s !important;
-}
-/* 透明模式唯一保留的站点功能：右上角「添加书签」角标。
-   ★ 显隐由 __wr_bm 属性门控（bookmark-hover.js 按鼠标位置设置），不用 CSS :hover，
-     也绝不带 transition：站点点击加/移除书签后会重建节点，只要有淡出过渡就会「先闪一下」。
-   ★ 隐藏必须连 wrapper 自身一起藏，而且要 opacity + visibility 双保险：
-     只压后代时 wrapper 自己的 ::before/::after 与站点给的背景仍会绘制；
-     只压 opacity 时透明窗口的合成层还可能残留一帧旧画面 →「鼠标移开后上方再闪一下」。
-   ★ 伪元素要单独点名：通配选择器（星号）匹配不到 ::before / ::after。 */
-html[__wr_t] [class*="float_corner_bookmark_wrapper"],
-html[__wr_t] [class*="float_corner_bookmark_wrapper"] *,
-html[__wr_t] [class*="float_corner_bookmark_wrapper"] *::before,
-html[__wr_t] [class*="float_corner_bookmark_wrapper"] *::after {
-  opacity: 0 !important;
-  visibility: hidden !important;
-  transition: none !important;
-  animation: none !important;
-}
-html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"],
-html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *,
-html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *::before,
-html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *::after {
-  opacity: 1 !important;
-  visibility: visible !important;
-  transition: none !important;
-  animation: none !important;
-}
-/* ★ 书签图标固定站点品牌蓝（#1b88ee）。
-   站点的蓝色只挂在「指针精确落在 15px 宽的 svg 上」这一条规则（svg:hover #iconFill），
-   鼠标停在旁边的「点击添加书签」文字上时图标仍是灰色 #d4d6d8，看着像一枚半透明残影
-   ——就是用户标为「错误图标」的那一态。这里把填充色锁死，两种落点看到的都是「正确图标」。 */
-html[__wr_t][__wr_bm] [class*="bookmark_actionArea_lang"] {
-  opacity: 1 !important;
-  visibility: visible !important;
-}
-html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] #iconFill,
-html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] #iconStroke,
-html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] path {
-  opacity: 1 !important;
-  fill: #1b88ee !important;
-  transition: none !important;
-}
-/* ★ 位移钉死。
-   站点给 actionArea 写了 transform: translateY(-100%)（70px），也就是默认只有一小截
-   书签「舌头」探在页面顶边外面，靠 hover 才落回页内和「点击添加书签」文字对齐。
-   只要我们让它可见、而指针正好落在热区里却压不到 wrapper/actionArea（热区比按钮大一圈，
-   上下各留了余量），站点就收不到 hover，于是文字在页内、图标却还挂在顶边——
-   用户看到的就是「两个书签按钮」：一枚探出页面顶边，一枚在文字旁。
-   透明模式下直接把位移钉成 0，永远停在页内的正确位置，显隐只由 __wr_bm 决定。 */
-html[__wr_t] [class*="float_corner_bookmark_wrapper"] [class*="float_corner_bookmark_actionArea"]:not([class*="actionArea_"]) {
-  transform: translateY(0) !important;
-  transition: none !important;
-}
-html[__wr_t] [class*="float_corner_bookmark_actionArea"]:not([class*="actionArea_"]) {
-  pointer-events: auto !important;
-  cursor: pointer !important;
-}
-/* 无图模式（__wr_m）：只隐藏「书籍封面」和「书籍正文插图」，不动任何功能按钮/图标/头像。
-   ① 站点按钮图标大多是 svg，功能按钮（AI问书、上下滚动阅读、加入书架、想法里的
-      头像/红心/评论）绝不能按 svg / img / avatar 全量隐藏；
-   ② 正文文字画在 canvas 上，canvas 更不能隐藏；
-   ③ 封面 = .wr_bookCover（容器里只有封面图 + 纯装饰 span，不含任何按钮）；
-      正文插图 = img[class*="wr_readerImage"]（实测）。 */
-html[__wr_m] [class*="wr_bookCover"],
-html[__wr_m] img[class*="wr_readerImage"],
-html[__wr_m] picture[class*="wr_readerImage"],
-html[__wr_m] [class*="wr_readerImage"] img { display: none !important; }
-/* 正文自动色：--wr-auto-fg 由 theme-sync.js 维护
-   亮色 / 透明模式 = 纯黑，暗色主题 = 白色，白字/黑字按钮 = 覆盖色 */
-html body .readerChapterContent, html body .readerChapterContent *,
-html body [class*="readerChapterContent"], html body [class*="readerChapterContent"] *,
-html body .renderTargetContent, html body .renderTargetContent *,
-html body [class*="readerContent"], html body [class*="readerContent"] * {
-  color: var(--wr-auto-fg, #000000) !important;
-}
-/* 文字色覆盖：双属性选择器抬高优先级，确保能压过上面的正文自动色
-   同样跳过「应用 UI」和「热门想法浮层」——它们的配色是固定的，不能被改 */
-html[__wr_fg][__wr_fg] body *${KEEP_UI} {
-  color: var(--wr-fg, #f2f2f2) !important;
-}
-/* 设置弹层等应用自有 UI：无论透明/亮色/暗色，始终深底浅字 */
-html body .wr-ui-solid .wr-ui-card {
-  background-color: #0d0f14 !important;
-  color: #eef1f6 !important;
-}
-/* 热门想法 / 划线笔记浮层：它在 .readerChapterContent 里面，会继承正文的强制色。
-   透明模式正文是纯黑，暗色面板配黑字就看不见了 —— 这里按站点主题给浮层一个
-   基础字色（--wr-panel-fg 由 theme-sync 维护），子元素自身有配色的照旧生效。 */
-html[__wr_t] body [class*="float_panel"],
-html[__wr_t] body [class*="reviews_panel"] {
-  color: var(--wr-panel-fg, #eef0f4) !important;
-}
-`
 
 function syncAttrsJS(o) {
   return `(() => {
@@ -265,6 +93,15 @@ function syncAttrsJS(o) {
     // 主题/文字色同步交给页面主世界的 theme-sync（含暗色识别）
     try { window.__wrTheme && window.__wrTheme.sync() } catch (_) {}
   })()`
+}
+
+function sanitizeStylePatch(patch) {
+  const next = {}
+  if (!patch || typeof patch !== 'object') return next
+  if ('transparent' in patch) next.transparent = !!patch.transparent
+  if ('hideMedia' in patch) next.hideMedia = !!patch.hideMedia
+  if ('fg' in patch) next.fg = (patch.fg === '#f2f2f2' || patch.fg === '#000000') ? patch.fg : null
+  return next
 }
 
 // 串行化执行；cssKey 为 null 表示当前页面尚未注入样式表（跳转/刷新后需重注）
@@ -313,6 +150,10 @@ function applyStyle() {
   return p
 }
 
+function guardAppNavigation(event, url) {
+  if (!isAllowedAppUrl(url)) event.preventDefault()
+}
+
 function createWindow() {
   // 使用默认 Session（持久化在 userData），微信扫码登录后 Cookie 一直保留
   session.defaultSession.setUserAgent(UA)
@@ -336,12 +177,12 @@ function createWindow() {
   })
 
   Menu.setApplicationMenu(null)
-  win.loadURL('https://weread.qq.com/')
+  win.loadURL(HOME_URL)
 
   // 主页面加载失败（网络抖动）自动重试
   win.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
     if (isMain && win && !win.isDestroyed()) {
-      setTimeout(() => { try { win.loadURL('https://weread.qq.com/') } catch (_) {} }, 3000)
+      setTimeout(() => { try { win.loadURL(HOME_URL) } catch (_) {} }, 3000)
     }
   })
 
@@ -360,9 +201,12 @@ function createWindow() {
     }
   })
 
-  // 站内弹出新窗口一律拒绝，改用系统浏览器打开
+  win.webContents.on('will-navigate', guardAppNavigation)
+  win.webContents.on('will-redirect', guardAppNavigation)
+
+  // 站内弹出新窗口一律拒绝；仅把 http(s) 交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    if (isSafeExternalUrl(url)) shell.openExternal(url)
     return { action: 'deny' }
   })
 
@@ -509,7 +353,7 @@ function updateTrayLabels() {
   ]))
 }
 function setupTray() {
-  tray = new Tray(path.join(__dirname, 'tray.png'))
+  tray = new Tray(path.join(ROOT_DIR, 'assets', 'tray.png'))
   updateTrayLabels()
   tray.on('click', toggleWindow)
 }
@@ -517,7 +361,7 @@ function setupTray() {
 /* ---------- IPC：悬浮面板与主进程通信 ---------- */
 
 ipcMain.handle('wr-style', (_e, patch) => {
-  const next = { ...patch }
+  const next = sanitizeStylePatch(patch)
   // 白字/黑字仅在透明模式下有效：非透明时收到的改色请求直接丢弃
   if ('fg' in next) {
     const willBeTransparent = ('transparent' in next) ? !!next.transparent : styleOpts.transparent
@@ -530,7 +374,9 @@ ipcMain.handle('wr-style', (_e, patch) => {
 ipcMain.handle('wr-get-style', () => styleOpts)
 
 ipcMain.on('wr-zoom', (_e, factor) => {
-  if (win) win.webContents.setZoomFactor(factor)
+  const next = Number(factor)
+  if (!win || !Number.isFinite(next)) return
+  win.webContents.setZoomFactor(Math.min(2, Math.max(0.5, next)))
 })
 ipcMain.on('wr-minimize', () => win && win.minimize())
 ipcMain.on('wr-close', () => win && win.close())
@@ -544,10 +390,13 @@ ipcMain.on('wr-reload', () => win && win.webContents.reload())
 
 /* ---------- 快捷键设置 IPC ---------- */
 ipcMain.handle('wr-get-keys', () => keyConfig)
-ipcMain.handle('wr-set-key', (_e, { action, key, mode }) => {
+ipcMain.handle('wr-set-key', (_e, payload) => {
+  const action = payload && payload.action
+  let key = payload && payload.key
+  const mode = payload && payload.mode
   if (!DEFAULT_KEYS[action]) return { ok: false, error: '未知功能' }
   key = String(key || '').trim()
-  const nextMode = ['global', 'app', 'off'].includes(mode) ? mode : keyConfig[action].mode
+  const nextMode = KEY_MODES.includes(mode) ? mode : keyConfig[action].mode
   const fail = error => {
     capturing = false
     setupShortcuts()   // 结束录制状态，恢复原来的快捷键
@@ -556,11 +405,9 @@ ipcMain.handle('wr-set-key', (_e, { action, key, mode }) => {
   if (nextMode !== 'off') {
     const err = validateKey(key)
     if (err) return fail(err)
-    const p = parseAccel(key)
     for (const [a, c] of Object.entries(keyConfig)) {
       if (a === action || c.mode === 'off') continue
-      const q = parseAccel(c.key)
-      if (q.key === p.key && JSON.stringify(q.mods) === JSON.stringify(p.mods)) {
+      if (sameAccel(c.key, key)) {
         return fail(`与「${KEY_LABELS[a]}」键位冲突`)
       }
     }

@@ -1,0 +1,93 @@
+html[__wr_t], html[__wr_t] body { background: transparent !important; }
+/* 抹掉站点背景（保留：应用 UI、热门想法浮层） */
+html[__wr_t] body *:not(.wr-ui-solid):not(.wr-ui-solid *):not([class*="float_panel"]):not([class*="float_panel"] *):not([class*="reviews_panel"]):not([class*="reviews_panel"] *) {
+  background-color: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+/* 透明（沉浸）模式：正文以外的界面元素全部隐形——顶部书名栏、右侧工具栏、
+   底部翻页按钮与进度、书签角标、目录浮层，只留正文文字浮在桌面上 */
+html[__wr_t] .readerTopBar,
+html[__wr_t] .readerControls,
+html[__wr_t] .renderTarget_pager,
+html[__wr_t] .readerFooter,
+html[__wr_t] .renderTargetPageInfo_header,
+html[__wr_t] [class*="renderTargetPageInfo_header"],
+html[__wr_t] .readerCatalog,
+html[__wr_t] [class*="readerProgress"],
+html[__wr_t] [class*="float_corner"]:not([class*="bookmark"]) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity .18s !important;
+}
+/* 透明模式唯一保留的站点功能：右上角「添加书签」角标。
+   显隐由 __wr_bm 属性门控（bookmark-hover.js 按鼠标位置设置），不用 CSS :hover，
+   也绝不带 transition：站点点击加/移除书签后会重建节点，只要有淡出过渡就会先闪一下。
+   隐藏必须连 wrapper 自身一起藏，而且要 opacity + visibility 双保险。
+   伪元素要单独点名：通配选择器匹配不到 ::before / ::after。 */
+html[__wr_t] [class*="float_corner_bookmark_wrapper"],
+html[__wr_t] [class*="float_corner_bookmark_wrapper"] *,
+html[__wr_t] [class*="float_corner_bookmark_wrapper"] *::before,
+html[__wr_t] [class*="float_corner_bookmark_wrapper"] *::after {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transition: none !important;
+  animation: none !important;
+}
+html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"],
+html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *,
+html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *::before,
+html[__wr_t][__wr_bm] [class*="float_corner_bookmark_wrapper"] *::after {
+  opacity: 1 !important;
+  visibility: visible !important;
+  transition: none !important;
+  animation: none !important;
+}
+/* 书签图标固定站点品牌蓝（#1b88ee）。 */
+html[__wr_t][__wr_bm] [class*="bookmark_actionArea_lang"] {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] #iconFill,
+html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] #iconStroke,
+html[__wr_t][__wr_bm] [class*="bookmark_actionArea_icon"] path {
+  opacity: 1 !important;
+  fill: #1b88ee !important;
+  transition: none !important;
+}
+/* 透明模式下把 actionArea 位移钉成 0，显隐只由 __wr_bm 决定。 */
+html[__wr_t] [class*="float_corner_bookmark_wrapper"] [class*="float_corner_bookmark_actionArea"]:not([class*="actionArea_"]) {
+  transform: translateY(0) !important;
+  transition: none !important;
+}
+html[__wr_t] [class*="float_corner_bookmark_actionArea"]:not([class*="actionArea_"]) {
+  pointer-events: auto !important;
+  cursor: pointer !important;
+}
+/* 无图模式（__wr_m）：只隐藏书籍封面和正文插图。 */
+html[__wr_m] [class*="wr_bookCover"],
+html[__wr_m] img[class*="wr_readerImage"],
+html[__wr_m] picture[class*="wr_readerImage"],
+html[__wr_m] [class*="wr_readerImage"] img { display: none !important; }
+/* 正文自动色：--wr-auto-fg 由 theme-sync.js 维护 */
+html body .readerChapterContent, html body .readerChapterContent *,
+html body [class*="readerChapterContent"], html body [class*="readerChapterContent"] *,
+html body .renderTargetContent, html body .renderTargetContent *,
+html body [class*="readerContent"], html body [class*="readerContent"] * {
+  color: var(--wr-auto-fg, #000000) !important;
+}
+/* 文字色覆盖：同样跳过应用 UI 和热门想法浮层 */
+html[__wr_fg][__wr_fg] body *:not(.wr-ui-solid):not(.wr-ui-solid *):not([class*="float_panel"]):not([class*="float_panel"] *):not([class*="reviews_panel"]):not([class*="reviews_panel"] *) {
+  color: var(--wr-fg, #f2f2f2) !important;
+}
+/* 设置弹层等应用自有 UI：始终深底浅字 */
+html body .wr-ui-solid .wr-ui-card {
+  background-color: #0d0f14 !important;
+  color: #eef1f6 !important;
+}
+/* 热门想法 / 划线笔记浮层：按站点主题给基础字色 */
+html[__wr_t] body [class*="float_panel"],
+html[__wr_t] body [class*="reviews_panel"] {
+  color: var(--wr-panel-fg, #eef0f4) !important;
+}

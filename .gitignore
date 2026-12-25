@@ -4,11 +4,6 @@ node_modules/
 # 打包中间产物（含 electron-builder 失败时临时挪出的 dist_old_* / dist_prev 等）
 dist*/
 out/
-release/_stage/
-
-# release 里只收说明文件；exe / zip 体积大，走本地分发或 GitHub Releases
-release/*
-!release/使用说明.txt
 
 # 调试产物（CDP 截图、抽帧、临时脚本）
 frames/
@@ -35,4 +30,5 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+.cursor/
 *.swp

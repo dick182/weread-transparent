@@ -110,5 +110,5 @@ const png = Buffer.concat([
   chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
   chunk('IEND', Buffer.alloc(0))
 ])
-fs.writeFileSync(path.join(__dirname, 'icon.png'), png)
+fs.writeFileSync(path.join(__dirname, '..', 'build', 'icon.png'), png)
 console.log('icon.png 生成完成:', png.length, 'bytes')

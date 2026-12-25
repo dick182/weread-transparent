@@ -54,5 +54,5 @@ const png = Buffer.concat([
   chunk('IDAT', zlib.deflateSync(raw)),
   chunk('IEND', Buffer.alloc(0))
 ])
-fs.writeFileSync(path.join(__dirname, 'tray.png'), png)
+fs.writeFileSync(path.join(__dirname, '..', 'assets', 'tray.png'), png)
 console.log('tray.png 生成完成:', png.length, 'bytes')

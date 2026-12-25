@@ -2,12 +2,14 @@
   "name": "weread-transparent",
   "version": "1.0.6",
   "description": "微信读书桌面客户端（便携版）：透明背景、无边框、沉浸纯文字阅读",
-  "main": "main.js",
+  "main": "src/main.js",
   "author": "MΛØ",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "icon": "node build/make-icon.js",
+    "icon": "node scripts/make-icon.js",
+    "tray-icon": "node scripts/gen-icon.js",
+    "test": "node --test test/hotkeys.test.js test/navigation.test.js",
     "dist": "electron-builder --win --x64"
   },
   "devDependencies": {
@@ -23,13 +25,8 @@
       "buildResources": "build"
     },
     "files": [
-      "main.js",
-      "preload.js",
-      "page-turn.js",
-      "bookmark-hover.js",
-      "theme-sync.js",
-      "black-text-patch.js",
-      "tray.png",
+      "src/**/*",
+      "assets/**/*",
       "package.json"
     ],
     "compression": "maximum",
