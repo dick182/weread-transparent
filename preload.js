@@ -131,15 +131,34 @@ const api = {
     let captureAction = null   // 正在为哪个动作录制新键位
 
     /* ---- 顶部拖动条（无边框窗口拖动区，鼠标靠近顶部浮现） ---- */
+    const DRAG_BG_LIGHT = 'linear-gradient(to bottom, rgba(0,0,0,.30), transparent)'
+    const DRAG_BG_DARK = 'linear-gradient(to bottom, rgba(255,255,255,.38), transparent)'
     const drag = document.createElement('div')
+    drag.className = 'wr-ui-solid'   // 透明模式下不被抹背景（main.js 的 CSS 会跳过这个子树）
     css(drag, {
       position: 'fixed', top: '0', left: '0', right: '0', height: '24px',
       'z-index': '2147483000', '-webkit-app-region': 'drag',
       opacity: '0', 'pointer-events': 'none',
-      background: 'linear-gradient(to bottom, rgba(0,0,0,.30), transparent)',
+      background: DRAG_BG_LIGHT,
       transition: 'opacity .15s'
     })
     document.body.appendChild(drag)
+
+    // 非透明看 __wr_dark；透明模式会去掉该属性，改读 theme-sync 留下的 --wr-panel-fg
+    function dragOnDarkBg() {
+      const root = document.documentElement
+      if (root.hasAttribute('__wr_dark')) return true
+      if (!root.hasAttribute('__wr_t')) return false
+      const panelFg = (getComputedStyle(root).getPropertyValue('--wr-panel-fg') || '').trim().toLowerCase()
+      return panelFg === '#eef0f4'
+    }
+    function syncDragBg() {
+      drag.style.setProperty('background', dragOnDarkBg() ? DRAG_BG_DARK : DRAG_BG_LIGHT, 'important')
+    }
+    syncDragBg()
+    new MutationObserver(syncDragBg).observe(document.documentElement, {
+      attributes: true, attributeFilter: ['__wr_dark', '__wr_t', 'style']
+    })
 
     /* ---- 悬浮控制面板（顶部居中 + 自动隐藏） ---- */
     const panel = document.createElement('div')
@@ -192,7 +211,9 @@ const api = {
         hidePanel()
       }
       // 顶部拖动条：鼠标靠近顶部即浮现（避开面板中央区域，避免挡按钮）
-      const near = e.clientY < 24 && !(e.clientX > w * 0.3 && e.clientX < w * 0.7 && (pinned || hovering || inTrigger))
+      // 无边框窗口贴顶时页面 clientY 最低约 24，门槛必须高于这个下限，否则黑条永远不出现
+      const near = e.clientY < 40 && !(e.clientX > w * 0.3 && e.clientX < w * 0.7 && (pinned || hovering || inTrigger))
+      if (near) syncDragBg()
       drag.style.setProperty('opacity', near ? '1' : '0', 'important')
       drag.style.setProperty('pointer-events', near ? 'auto' : 'none', 'important')
     })
